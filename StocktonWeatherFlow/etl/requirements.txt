@@ -1,8 +1,0 @@
-fastapi
-uvicorn
-pymongo
-redis
-clickhouse-connect
-requests
-jinja2
-python-dotenv
