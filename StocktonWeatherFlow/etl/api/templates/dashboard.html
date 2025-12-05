@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Stockton Weather Analytics</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- Simple Tailwind via CDN for decent styling -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Chart.js for the graph -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+  <div class="max-w-5xl mx-auto py-8 px-4">
+    <header class="mb-6 flex items-center justify-between">
+      <div>
+        <h1 class="text-3xl font-bold">Stockton Weather Analytics</h1>
+        <p class="text-sm text-slate-400">
+          NWS → MongoDB → ClickHouse → Redis → FastAPI dashboard
+        </p>
+      </div>
+      <span id="anomaly-badge"
+            class="px-3 py-1 rounded-full text-xs font-semibold bg-slate-800 border border-slate-600">
+        Loading anomaly…
+      </span>
+    </header>
+
+    <!-- Top row: today's card + summary -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+      <div class="col-span-1 bg-slate-900 border border-slate-700 rounded-2xl p-4">
+        <h2 class="text-lg font-semibold mb-2">Today in Stockton</h2>
+        <p class="text-xs text-slate-400 mb-3" id="today-date">Loading…</p>
+        <div class="flex items-baseline space-x-2">
+          <span id="today-temp" class="text-4xl font-bold">--</span>
+          <span class="text-sm text-slate-400">°C</span>
+        </div>
+        <p class="mt-2 text-sm">
+          Rain: <span id="today-rain">--</span> mm
+        </p>
+        <p class="text-sm">
+          Humidity: <span id="today-humidity">--</span> %
+        </p>
+        <p class="mt-2 text-xs text-slate-500">
+          Data cached in Redis for fast responses.
+        </p>
+      </div>
+
+      <div class="col-span-2 bg-slate-900 border border-slate-700 rounded-2xl p-4">
+        <h2 class="text-lg font-semibold mb-2">Summary</h2>
+        <p id="summary-text" class="text-sm text-slate-100">
+          Loading summary…
+        </p>
+        <p class="mt-2 text-xs text-slate-500">
+          Computed from last 7 days in ClickHouse.
+        </p>
+      </div>
+    </div>
+
+    <!-- Chart -->
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl p-4">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-lg font-semibold">Last 7 days history</h2>
+        <span class="text-xs text-slate-400" id="history-meta"></span>
+      </div>
+      <canvas id="historyChart" height="120"></canvas>
+    </div>
+  </div>
+
+  <script>
+    const baseUrl = window.location.origin;
+
+    async function fetchJson(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    async function loadToday() {
+      const data = await fetchJson(baseUrl + "/weather/today");
+      // adapt to your TodayResponse schema
+      document.getElementById("today-date").textContent = data.day || data.date || "Today";
+      document.getElementById("today-temp").textContent = (data.avg_temp_c ?? data.temperature_c ?? 0).toFixed(1);
+      document.getElementById("today-rain").textContent = (data.total_rain_mm ?? data.rainfall_mm ?? 0).toFixed(1);
+      if (data.humidity_pct !== undefined) {
+        document.getElementById("today-humidity").textContent = data.humidity_pct.toFixed(0);
+      } else {
+        document.getElementById("today-humidity").textContent = "--";
+      }
+    }
+
+    async function loadSummary() {
+      try {
+        const data = await fetchJson(baseUrl + "/weather/summary");
+        document.getElementById("summary-text").textContent = data.message;
+      } catch (e) {
+        document.getElementById("summary-text").textContent =
+          "Could not load summary (" + e.message + ").";
+      }
+    }
+
+    async function loadAnomaly() {
+      try {
+        const data = await fetchJson(baseUrl + "/weather/anomaly");
+        const badge = document.getElementById("anomaly-badge");
+        if (data && data.is_anomaly) {
+          badge.textContent = "Anomaly detected";
+          badge.classList.remove("bg-slate-800", "border-slate-600");
+          badge.classList.add("bg-red-500/20", "border-red-400", "text-red-200");
+        } else {
+          badge.textContent = "Normal pattern";
+          badge.classList.remove("bg-red-500/20", "border-red-400", "text-red-200");
+          badge.classList.add("bg-emerald-500/20", "border-emerald-400", "text-emerald-200");
+        }
+      } catch (e) {
+        document.getElementById("anomaly-badge").textContent = "Anomaly status: error";
+      }
+    }
+
+    async function loadHistory() {
+      const days = 7;
+      const data = await fetchJson(baseUrl + `/weather/history?days=${days}`);
+      // Expecting an array of DailyWeather objects
+      const labels = data.map(d => d.day);
+      const temps = data.map(d => d.avg_temp_c);
+      const rain = data.map(d => d.total_rain_mm);
+
+      document.getElementById("history-meta").textContent =
+        `Showing last ${data.length} days`;
+
+      const ctx = document.getElementById("historyChart").getContext("2d");
+      new Chart(ctx, {
+        type: "line",
+        data: {
+          labels,
+          datasets: [
+            {
+              label: "Avg temp (°C)",
+              data: temps,
+              yAxisID: "y1",
+              tension: 0.3,
+            },
+            {
+              label: "Total rain (mm)",
+              data: rain,
+              yAxisID: "y2",
+              borderDash: [4, 4],
+              tension: 0.3,
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          plugins: {
+            legend: {
+              labels: {
+                color: "#cbd5f5"
+              }
+            }
+          },
+          scales: {
+            x: {
+              ticks: { color: "#9ca3af" },
+              grid: { color: "rgba(148, 163, 184, 0.2)" }
+            },
+            y1: {
+              position: "left",
+              ticks: { color: "#f97316" },
+              grid: { color: "rgba(148, 163, 184, 0.1)" }
+            },
+            y2: {
+              position: "right",
+              ticks: { color: "#38bdf8" },
+              grid: { display: false }
+            }
+          }
+        }
+      });
+    }
+
+    async function init() {
+      await Promise.all([
+        loadToday(),
+        loadHistory(),
+        loadSummary(),
+        loadAnomaly()
+      ]);
+    }
+
+    init().catch(err => {
+      console.error(err);
+      alert("Failed to load dashboard: " + err.message);
+    });
+  </script>
+</body>
+</html>
